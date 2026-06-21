@@ -1,0 +1,342 @@
+
+from django.shortcuts import render, HttpResponse
+from django.contrib import messages
+from .forms import UserRegistrationForm
+from .models import UserRegistrationModel,VideoAnalysis
+import numpy as np
+import pandas as pd
+import os
+import torch
+import torch.nn as nn
+from sklearn.metrics import roc_auc_score, recall_score, precision_score, f1_score, accuracy_score
+from sklearn.model_selection import RandomizedSearchCV, cross_val_score, KFold, train_test_split
+from scipy.stats import uniform, randint
+from sklearn.metrics import matthews_corrcoef
+from sklearn.metrics import average_precision_score
+from sklearn.metrics import f1_score
+import xgboost
+from xgboost import XGBClassifier
+from django.conf import settings
+from django.shortcuts import render
+from django.core.files.storage import FileSystemStorage
+from django.conf import settings
+import matplotlib.pyplot as plt
+import numpy as np
+
+# from django.conf import settings
+# from .models import predictions
+# import os
+# import pandas as pd
+
+# Create your views here.
+def UserRegisterActions(request):
+    if request.method == 'POST':
+        form = UserRegistrationForm(request.POST)
+        if form.is_valid():
+            print('Data is Valid')
+            form.save()
+            messages.success(request, 'You have been successfully registered')
+            form = UserRegistrationForm()
+            return render(request, 'UserRegistrations.html', {'form': form})
+        else:
+            messages.success(request, 'Email or Mobile Already Existed')
+            print("Invalid form")
+    else:
+        form = UserRegistrationForm()
+    return render(request, 'UserRegistrations.html', {'form': form})
+
+def UserLoginCheck(request):
+    if request.method == "POST":
+        loginid = request.POST.get('loginid')
+        pswd = request.POST.get('pswd')
+        print("Login ID = ", loginid, ' Password = ', pswd)
+        try:
+            check = UserRegistrationModel.objects.get(loginid=loginid, password=pswd)
+            status = check.status
+            print('Status is = ', status)
+            if status == "activated":
+                request.session['id'] = check.id
+                request.session['loggeduser'] = check.name
+                request.session['loginid'] = loginid
+                request.session['email'] = check.email
+                print("User id At", check.id, status)
+                return render(request, 'users/UserHomePage.html', {})
+            else:
+                messages.success(request, 'Your Account Not at activated')
+                return render(request, 'UserLogin.html')
+        except Exception as e:
+            print('Exception is ', str(e))
+            pass
+        messages.success(request, 'Invalid Login id and password')
+    return render(request, 'UserLogin.html', {})
+
+def UserHome(request):
+    return render(request, 'users/UserHomePage.html', {})
+
+import os
+import torch
+import numpy as np
+import soundfile as sf
+from django.http import JsonResponse
+from django.views import View
+from django.core.files.storage import FileSystemStorage
+
+from django.shortcuts import render
+from django.core.files.storage import FileSystemStorage
+import torch
+import soundfile as sf
+import os
+from django.conf import settings
+import torch
+import torch.nn as nn
+
+class ConvAutoencoder(nn.Module):
+    def __init__(self):
+        super(ConvAutoencoder, self).__init__()
+        
+        # Encoder
+        self.encoder = nn.Sequential(
+            nn.Conv1d(1, 16, kernel_size=9, padding=4),  # Output: [16, T]
+            nn.ReLU(),
+            nn.Conv1d(16, 32, kernel_size=9, padding=4),  # Output: [32, T]
+            nn.ReLU(),
+            nn.Conv1d(32, 64, kernel_size=9, padding=4),  # Output: [64, T]
+            nn.ReLU(),
+        )
+        
+        # Decoder
+        self.decoder = nn.Sequential(
+            nn.Conv1d(64, 32, kernel_size=9, padding=4),  # Output: [32, T]
+            nn.ReLU(),
+            nn.Conv1d(32, 16, kernel_size=9, padding=4),  # Output: [16, T]
+            nn.ReLU(),
+            nn.Conv1d(16, 1, kernel_size=9, padding=4),  # Output: [1, T]
+        )
+
+    def forward(self, x):
+        encoded = self.encoder(x)
+        decoded = self.decoder(encoded)
+        return decoded
+
+model_path = settings.MEDIA_ROOT + '//' +'cae_speech_enhancement.pth' 
+from django.shortcuts import render
+from django.core.files.storage import FileSystemStorage
+from django.conf import settings
+import soundfile as sf
+import torch
+  # Ensure this import is correct
+
+from django.shortcuts import render
+from django.core.files.storage import FileSystemStorage
+from django.conf import settings
+import soundfile as sf
+import torch
+import matplotlib.pyplot as plt
+import numpy as np
+import os
+  # Ensure this import is correct
+
+def denoise_audio_view(request):
+    context = {}
+
+    if request.method == 'POST' and 'audio_file' in request.FILES:
+        audio_file = request.FILES['audio_file']
+        fs = FileSystemStorage()
+        filename = fs.save(audio_file.name, audio_file)
+        file_path = fs.path(filename)
+
+        # Load your model
+        model = ConvAutoencoder()
+        # Adjust this path
+        model.load_state_dict(torch.load(model_path, map_location=torch.device('cpu')))
+        model.eval()
+
+        # Read the noisy audio
+        noisy_audio, sample_rate = sf.read(file_path)
+
+        # Denoise the audio
+        denoised_audio = denoise_audio(noisy_audio, model)
+
+        # Save the denoised audio
+        output_filename = 'denoised_' + audio_file.name
+        output_path = fs.path(output_filename)
+        sf.write(output_path, denoised_audio, sample_rate)
+
+        # Create and save waveform plots
+        noisy_plot_path = create_waveform_plot(noisy_audio, 'Noisy Audio Waveform', 'noisy_waveform.png')
+        denoised_plot_path = create_waveform_plot(denoised_audio, 'Denoised Audio Waveform', 'denoised_waveform.png')
+
+        # Set the URLs for both noisy and denoised audio and their waveforms
+        context['noisy_audio_url'] = fs.url(filename)
+        context['denoised_audio_url'] = fs.url(output_filename)
+        context['noisy_plot_url'] = fs.url(os.path.basename(noisy_plot_path))
+        context['denoised_plot_url'] = fs.url(os.path.basename(denoised_plot_path))
+
+    return render(request, 'users/results.html', context)
+
+def denoise_audio(noisy_audio, model):
+    with torch.no_grad():
+        noisy_tensor = torch.tensor(noisy_audio).unsqueeze(0).float()
+        denoised_tensor = model(noisy_tensor)
+        denoised_audio = denoised_tensor.squeeze(0).numpy()
+        return denoised_audio
+
+def create_waveform_plot(audio, title, filename):
+    plt.figure(figsize=(10, 4))
+    plt.plot(audio)
+    plt.title(title)
+    plt.xlabel('Sample')
+    plt.ylabel('Amplitude')
+    
+    # Save the plot
+    fs = FileSystemStorage()
+    plot_path = fs.path(filename)
+    plt.savefig(plot_path)
+    plt.close()
+    
+    return plot_path
+
+
+
+
+Base.html:
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8">
+        <title>A Machine Learning Model for Average Fuel Consumption in Heavy Vehicles</title>
+        <meta content="width=device-width, initial-scale=1.0" name="viewport">
+        <meta content="Free Website Template" name="keywords">
+        <meta content="Free Website Template" name="description"> 
+        <link href="{% static 'img/favicon.ico' %}" rel="icon"> 
+        <link href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@300;400;600;700;800&display=swap" rel="stylesheet">
+        <link href="https://stackpath.bootstrapcdn.com/bootstrap/4.4.1/css/bootstrap.min.css" rel="stylesheet">
+        <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.10.0/css/all.min.css" rel="stylesheet">
+        <link href="{% static 'lib/animate/animate.min.css' %}" rel="stylesheet">
+        <link href="{% static 'lib/owlcarousel/owl.carousel.min.css' %}" rel="stylesheet">
+        <link href="{% static 'lib/lightbox/css/lightbox.min.css' %}" rel="stylesheet">
+        <link href="{% static 'css/style.css' %}" rel="stylesheet">
+    </head>
+    <body>
+        <div class="top-bar d-none d-md-block">
+            <div class="container-fluid">
+                <div class="row">
+                    <div class="col-md-6">
+                        <div class="top-bar-left">
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="top-bar-right">
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="navbar navbar-expand-lg bg-dark navbar-dark">
+            <div class="container-fluid">
+                <a href="index.html" class="navbar-brand"> <span style="color:Black;">Fuel Consumption </span></a>
+                <button type="button" class="navbar-toggler" data-toggle="collapse" data-target="#navbarCollapse">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+                <div class="collapse navbar-collapse justify-content-between" id="navbarCollapse">
+                    <div class="navbar-nav ml-auto">
+                        <a href="{% url 'index' %}" class="nav-item nav-link" style="color:Black;">Home</a>
+                        <a href="{% url 'UserLogin' %}" class="nav-item nav-link" style="color:Black;">User</a>
+                        <a href="{% url 'AdminLogin' %}" class="nav-item nav-link" style="color:Black;">Admin</a>
+                        <a href="{% url 'UserRegister' %}" class="nav-item nav-link" style="color:Black;">Registration</a>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+{%block contents%}
+
+{%endblock%}
+     <div class="container copyright">
+                <div class="row">
+                    <div class="col-md-6">
+                        <p></p>
+                    </div>
+                    <div class="col-md-6">
+
+                    </div>
+                    <div class="col-xl-7 col-lg-7 col-md-7 co-sm-l2">
+                
+            </div>
+        </div>
+        <!-- Footer End -->
+
+        <a href="#" class="back-to-top"><i class="fa fa-chevron-up"></i></a>
+
+        <!-- JavaScript Libraries -->
+        <script src="https://code.jquery.com/jquery-3.4.1.min.js"></script>
+        <script src="https://stackpath.bootstrapcdn.com/bootstrap/4.4.1/js/bootstrap.bundle.min.js"></script>
+        <script src="{% static 'lib/easing/easing.min.js' %}"></script>
+        <script src="{% static 'lib/owlcarousel/owl.carousel.min.js' %}"></script>
+        <script src="{% static 'lib/isotope/isotope.pkgd.min.js' %}"></script>
+        <script src="{% static 'lib/lightbox/js/lightbox.min.js' %}"></script>
+
+        <!-- Contact Javascript File -->
+        <script src="{% static 'mail/jqBootstrapValidation.min.js' %}"></script>
+        <script src="{% static 'mail/contact.js' %}"></script>
+
+        <!-- Template Javascript -->
+        <script src="{% static 'js/main.js' %}"></script>
+    </body>
+</html>
+
+  
+Urls.py:
+"""Speech URL Configuration
+
+The `urlpatterns` list routes URLs to views. For more information please see:
+    https://docs.djangoproject.com/en/4.1/topics/http/urls/
+Examples:
+Function views
+    1. Add an import:  from my_app import views
+    2. Add a URL to urlpatterns:  path('', views.home, name='home')
+Class-based views
+    1. Add an import:  from other_app.views import Home
+    2. Add a URL to urlpatterns:  path('', Home.as_view(), name='home')
+Including another URLconf
+    1. Import the include() function: from django.urls import include, path
+    2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
+"""
+
+app_name = 'detection'
+
+from django.contrib import admin
+from django.urls import path
+from Speech import views as mainView
+from admins import views as admins
+from users import views as usr
+from django.conf.urls.static import static
+from django.conf import settings
+
+urlpatterns = [
+    path('admin/', admin.site.urls),
+    path("", mainView.index, name="index"),
+    # path("index/", mainView.index, name="index"),
+    path("Adminlogin/",mainView.AdminLogin,name="AdminLogin"),
+    path("UserLogin/", mainView.UserLogin, name="UserLogin"),
+    path("UserRegister/", mainView.UserRegister, name="UserRegister"),
+    
+    #User Views
+    path("UserRegisterActions/", usr.UserRegisterActions, name="UserRegisterActions"),
+    path("UserLoginCheck/", usr.UserLoginCheck, name="UserLoginCheck"),
+    path("UserHome/", usr.UserHome, name="UserHome"),
+    path('denoise_audio_view/', usr.denoise_audio_view, name='denoise_audio_view'),
+
+
+    
+    #adminviews
+    path("AdminLoginCheck/", admins.AdminLoginCheck, name="AdminLoginCheck"),
+    path("AdminHome/", admins.AdminHome, name="AdminHome"),
+    path('RegisterUsersView/', admins.RegisterUsersView, name='RegisterUsersView'),
+    path('ActivaUsers/', admins.ActivaUsers, name='ActivaUsers'),
+    path('DeleteUsers/', admins.DeleteUsers, name='DeleteUsers'),
+    ] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+
+
+
